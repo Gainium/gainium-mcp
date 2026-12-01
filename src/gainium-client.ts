@@ -14,10 +14,25 @@ export interface GainiumResponse<T = any> {
   errors?: string[][];
 }
 
+/** Where a user connects an exchange. Self-hosted installs set their own. */
+export const EXCHANGES_PAGE = `${(
+  process.env.GAINIUM_DASHBOARD_URL || "https://app.gainium.io"
+).replace(/\/$/, "")}/exchanges`;
+
+/** Sent by the API when an account has nothing to trade on. */
+export const NO_EXCHANGE_CODE = "NO_EXCHANGE_CONNECTED";
+
+/** What an assistant should tell the user when their exchange list is empty. */
+export function noExchangeHint(paper: boolean): string {
+  return paper
+    ? `No paper trading exchange is set up on this account. The user can add one at ${EXCHANGES_PAGE}.`
+    : `No live exchange is connected to this account, so live bots and deals cannot be created. The user can connect one at ${EXCHANGES_PAGE}, or use paper trading, which needs no real funds.`;
+}
+
 // Format a Gainium API error payload into a readable string. The API sometimes returns
 // `reason` as an object and/or a separate `errors` structure; naive String(reason) yields
 // "[object Object]" and hides the real cause (e.g. which pair failed validation).
-function formatApiError(status: number | string, payload: any): string {
+export function formatApiError(status: number | string, payload: any): string {
   const reason = payload?.reason;
   const reasonStr =
     reason == null
@@ -30,7 +45,9 @@ function formatApiError(status: number | string, payload: any): string {
     ? ` Details: ${typeof errors === "string" ? errors : JSON.stringify(errors)}`
     : "";
   const base = reasonStr || `HTTP ${status}`;
-  return `Gainium API error: ${base}${errorsStr}`;
+  const link =
+    payload?.code === NO_EXCHANGE_CODE ? ` Link: ${EXCHANGES_PAGE}` : "";
+  return `Gainium API error: ${base}${errorsStr}${link}`;
 }
 
 export type QueryValue =

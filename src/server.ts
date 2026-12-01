@@ -21,7 +21,7 @@ import {
   type IsomorphicHeaders,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
-import { GainiumClient } from './gainium-client.js'
+import { GainiumClient, noExchangeHint } from './gainium-client.js'
 
 // ── Environment ──────────────────────────────────────────────────────────────
 
@@ -2441,7 +2441,7 @@ const OUTPUT_SCHEMA_TOOL_NAMES = new Set(
 
 // ── Tool Handler ────────────────────────────────────────────────────────────
 
-async function handleToolCall(
+export async function handleToolCall(
   name: string,
   args: Record<string, any>,
   client: GainiumClient,
@@ -3094,7 +3094,15 @@ async function handleToolCall(
         const res = await client.request('GET', '/api/v2/user/exchanges', {
           headers: paperHeader(args),
         })
-        return JSON.stringify(res, null, 2)
+        // An empty list alone leaves an assistant with nothing to say next.
+        const empty = Array.isArray(res.data) && res.data.length === 0
+        return JSON.stringify(
+          empty
+            ? { ...res, hint: noExchangeHint(args.paperContext === true) }
+            : res,
+          null,
+          2,
+        )
       }
 
       if (info === 'globalVariables') {
