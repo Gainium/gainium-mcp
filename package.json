@@ -55,7 +55,8 @@
     "vitest": "^4.0.18"
   },
   "overrides": {
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "cross-spawn": "^7.1.1"
   },
   "engines": {
     "node": ">=18"
