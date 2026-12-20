@@ -809,6 +809,19 @@ export function buildMergeDealsBody(
   return body
 }
 
+/**
+ * Top-level argument names that are not properties of the tool's own input
+ * schema. Used where a dropped field would silently change what gets placed.
+ */
+export function unknownToolArgs(
+  name: string,
+  args: Record<string, any>,
+): string[] {
+  const tool = tools.find((t) => t.name === name)
+  const known = new Set(Object.keys(tool?.inputSchema?.properties ?? {}))
+  return Object.keys(args).filter((k) => !known.has(k))
+}
+
 export function validateToolArgs(
   name: string,
   args: Record<string, any>,
@@ -1120,7 +1133,26 @@ export function validateToolArgs(
       throw new Error("'dealType' is required")
     }
 
+    // A field the tool does not define would be dropped on the way to the
+    // API, so e.g. an `orderType: "LIMIT"` meant as a limit would fill at
+    // market. Refuse it instead of ignoring it.
+    const unknown = unknownToolArgs('manage_deal', args)
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown field(s) for manage_deal: ${unknown.map((k) => `'${k}'`).join(', ')}. Nothing was sent. ` +
+          'For a limit add/reduce, pass `price`; leave it out for a market order. Market and limit are the only order types this action supports.',
+      )
+    }
+
     const action = args.action
+    if (
+      args.price !== undefined &&
+      args.price !== null &&
+      action !== 'addFunds' &&
+      action !== 'reduceFunds'
+    ) {
+      throw new Error("'price' is only used by addFunds/reduceFunds")
+    }
     if (action === 'close') {
       if (!isNonEmptyString(args.closeType)) {
         throw new Error("'closeType' is required for close action")
@@ -1132,6 +1164,15 @@ export function validateToolArgs(
       const fundsType = isNonEmptyString(args.type) ? args.type : 'fixed'
       if (fundsType === 'fixed' && !isNonEmptyString(args.asset)) {
         throw new Error("'asset' is required when type is 'fixed'")
+      }
+      if (args.price !== undefined && args.price !== null) {
+        const raw = typeof args.price === 'string' ? args.price.trim() : ''
+        const value = Number(raw)
+        if (raw === '' || !Number.isFinite(value) || value <= 0) {
+          throw new Error(
+            `'price' must be a positive number as a string (e.g. "61250.5"). Got: ${JSON.stringify(args.price)}. Leave it out for a market order.`,
+          )
+        }
       }
     } else if (action === 'merge') {
       if (args.dealType !== 'dca') {
@@ -1957,7 +1998,7 @@ export const tools: Tool[] = [
     name: 'manage_deal',
     annotations: { title: 'Manage Deal', readOnlyHint: false, destructiveHint: true },
     description:
-      'Lifecycle actions on a single open deal: `close` (terminal — requires `closeType`), `addFunds`, or `reduceFunds` (both require `qty`, `type`, and — when type="fixed" — `asset`), or `merge` (DCA deals only — folds the deals in `dealIds` into one deal with `dealId`; `dealId`\'s bot owns the merged deal). ' +
+      'Lifecycle actions on a single open deal: `close` (terminal — requires `closeType`), `addFunds`, or `reduceFunds` (both require `qty`, `type`, and — when type="fixed" — `asset`; optional `price` places it as a resting LIMIT order at that price instead of at market), or `merge` (DCA deals only — folds the deals in `dealIds` into one deal with `dealId`; `dealId`\'s bot owns the merged deal). ' +
       '`merge` is ASYNCHRONOUS: it returns once the request is checked and sent; the merged deal then appears in `list_deals` and the merged deals become its child deals (a refusal shows up as a bot event). All deals must be open, same exchange account, pair and side. Optional `useTp`/`useSl` give the merged deal its bot\'s take profit/stop loss, `useDca` restarts the bot\'s DCA ladder (percentage ladders only) with `dcaOrders` levels. An ASAP bot may open a new deal right after a merge; change TP/SL afterwards with `update_deal`. ' +
       'Returns the updated deal record on success. Effects are immediate and not reversible — a market close fills at the current price, an `addFunds` opens a new entry order. ' +
       'Use this for *running* deals; create new deals with `create_deal`, edit deal *config* (TP, SL, settings) with `update_deal`, and start/stop the parent bot with `manage_bot`.',
@@ -2004,7 +2045,13 @@ export const tools: Tool[] = [
         },
         symbol: {
           type: 'string',
-          description: 'Symbol override (optional)',
+          description:
+            'Symbol override (optional). Required together with `price` when addFunds/reduceFunds targets a multi-pair bot by `botId`, to say which pair the price is for.',
+        },
+        price: {
+          type: 'string',
+          description:
+            'addFunds/reduceFunds only: limit price as a positive number string (e.g. "61250.5"). The order rests on the exchange at this price (rounded to the pair\'s price step) instead of filling at market; omit it for a market order. Not supported for Combo deals (refused). Chasing-limit and split orders are not available here.',
         },
         dealIds: {
           type: 'array',
@@ -2749,6 +2796,8 @@ export async function handleToolCall(
         if (args.type) body.type = args.type
         if (args.asset) body.asset = args.asset
         if (args.symbol) body.symbol = args.symbol
+        if (args.price !== undefined && args.price !== null)
+          body.price = args.price.trim()
 
         // Terminal deals have different endpoint
         if (dealType === 'terminal') {
@@ -2756,7 +2805,7 @@ export async function handleToolCall(
           const res = await client.request(
             'POST',
             `/api/v2/deals/terminal/${dealId}/${endpoint}`,
-            { body },
+            { body, headers: paperHeader(args) },
           )
           return JSON.stringify(res, null, 2)
         }
