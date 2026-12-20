@@ -809,6 +809,69 @@ export function buildMergeDealsBody(
   return body
 }
 
+/** manage_deal add/reduce funds order types, as in the dashboard's dialog. */
+export const FUNDS_ORDER_TYPES = [
+  'market',
+  'limit',
+  'chasingLimit',
+  'split',
+] as const
+const FUNDS_CHASE_KEYS = ['repriceSec', 'maxChasePerc', 'timeoutSec']
+const FUNDS_SPLIT_KEYS = ['splitCount', 'pace', 'sliceIntervalSec', 'sliceMode']
+/** Forwarded to the API body as-is; the API checks their ranges. */
+export const FUNDS_ORDER_KEYS = [
+  'orderType',
+  ...FUNDS_CHASE_KEYS,
+  ...FUNDS_SPLIT_KEYS,
+]
+
+/**
+ * Which order-type fields go together on a manage_deal add/reduce funds, or
+ * null. A field the chosen order type does not use is refused rather than
+ * dropped, so nothing is ever placed some other way than asked.
+ */
+export function fundsOrderTypeError(args: Record<string, any>): string | null {
+  const set = (k: string) => args[k] !== undefined && args[k] !== null
+  const sent = FUNDS_ORDER_KEYS.filter(set)
+  if (sent.length === 0) return null
+  if (args.action !== 'addFunds' && args.action !== 'reduceFunds') {
+    return `'${sent[0]}' is only used by addFunds/reduceFunds`
+  }
+  const type = args.orderType
+  if (!set('orderType')) {
+    return `'${sent[0]}' needs 'orderType' ("chasingLimit" or "split"). Nothing was sent.`
+  }
+  if (!FUNDS_ORDER_TYPES.includes(type)) {
+    return `'orderType' must be one of ${FUNDS_ORDER_TYPES.join(', ')}. Got: ${JSON.stringify(type)}`
+  }
+  const allowed =
+    type === 'split'
+      ? [...FUNDS_CHASE_KEYS, ...FUNDS_SPLIT_KEYS]
+      : type === 'chasingLimit'
+        ? FUNDS_CHASE_KEYS
+        : []
+  const stray = sent.find((k) => k !== 'orderType' && !allowed.includes(k))
+  if (stray) {
+    return `'${stray}' is not used by orderType "${type}". Nothing was sent.`
+  }
+  const hasPrice = set('price')
+  if (type === 'limit' && !hasPrice) {
+    return `orderType "limit" needs 'price'`
+  }
+  if (type !== 'limit' && hasPrice) {
+    return `'price' is only used by orderType "limit"; leave it out for orderType "${type}"`
+  }
+  if (type === 'chasingLimit' || type === 'split') {
+    if (args.action === 'reduceFunds') {
+      return `orderType "${type}" is for addFunds; reduceFunds is placed at market or as a limit order`
+    }
+    if (args.dealType === 'combo') {
+      return `orderType "${type}" is not supported for Combo deals; leave it out for a market order`
+    }
+  }
+  return null
+}
+
 /**
  * Top-level argument names that are not properties of the tool's own input
  * schema. Used where a dropped field would silently change what gets placed.
@@ -1140,7 +1203,7 @@ export function validateToolArgs(
     if (unknown.length > 0) {
       throw new Error(
         `Unknown field(s) for manage_deal: ${unknown.map((k) => `'${k}'`).join(', ')}. Nothing was sent. ` +
-          'For a limit add/reduce, pass `price`; leave it out for a market order. Market and limit are the only order types this action supports.',
+          'For a limit add/reduce, pass `price`; leave it out for a market order. For a chasing-limit or split add, pass `orderType` ("chasingLimit" or "split") and its parameters.',
       )
     }
 
@@ -1152,6 +1215,10 @@ export function validateToolArgs(
       action !== 'reduceFunds'
     ) {
       throw new Error("'price' is only used by addFunds/reduceFunds")
+    }
+    const orderTypeError = fundsOrderTypeError(args)
+    if (orderTypeError) {
+      throw new Error(orderTypeError)
     }
     if (action === 'close') {
       if (!isNonEmptyString(args.closeType)) {
@@ -2051,7 +2118,48 @@ export const tools: Tool[] = [
         price: {
           type: 'string',
           description:
-            'addFunds/reduceFunds only: limit price as a positive number string (e.g. "61250.5"). The order rests on the exchange at this price (rounded to the pair\'s price step) instead of filling at market; omit it for a market order. Not supported for Combo deals (refused). Chasing-limit and split orders are not available here.',
+            'addFunds/reduceFunds only: limit price as a positive number string (e.g. "61250.5"). The order rests on the exchange at this price (rounded to the pair\'s price step) instead of filling at market; omit it for a market order. Not supported for Combo deals (refused). Only with no `orderType` or `orderType: "limit"`.',
+        },
+        orderType: {
+          type: 'string',
+          enum: [...FUNDS_ORDER_TYPES],
+          description:
+            'addFunds/reduceFunds only, optional. "market" (default without `price`), "limit" (needs `price`; default with it), "chasingLimit" (addFunds only: a limit order that follows the best price until it fills, see `repriceSec`/`maxChasePerc`/`timeoutSec`) or "split" (addFunds only: the amount in `splitCount` slices, see `pace`/`sliceIntervalSec`/`sliceMode`). chasingLimit and split are refused for Combo deals and for reduceFunds. Too small to split = one chasing order.',
+        },
+        repriceSec: {
+          type: 'number',
+          description:
+            'chasingLimit/split only: seconds between re-prices of the resting limit, 5-600 (default 10).',
+        },
+        maxChasePerc: {
+          type: 'number',
+          description:
+            'chasingLimit/split only: how far, in %, the order may follow the price from where it started, 0-20 (0 = no limit).',
+        },
+        timeoutSec: {
+          type: 'number',
+          description:
+            'chasingLimit/split only: seconds after which an unfilled chase goes to market, 0-86400 (0 = never).',
+        },
+        splitCount: {
+          type: 'integer',
+          description: 'split only: number of slices, 2-50 (default 5).',
+        },
+        pace: {
+          type: 'string',
+          enum: ['iceberg', 'twap'],
+          description:
+            'split only: "iceberg" places the next slice when the last fills; "twap" places one every `sliceIntervalSec`.',
+        },
+        sliceIntervalSec: {
+          type: 'number',
+          description: 'split only: seconds between slices, 5-3600.',
+        },
+        sliceMode: {
+          type: 'string',
+          enum: ['chase', 'market'],
+          description:
+            'split only: how each slice is placed, as a chasing limit (default) or at market.',
         },
         dealIds: {
           type: 'array',
@@ -2798,6 +2906,9 @@ export async function handleToolCall(
         if (args.symbol) body.symbol = args.symbol
         if (args.price !== undefined && args.price !== null)
           body.price = args.price.trim()
+        for (const key of FUNDS_ORDER_KEYS) {
+          if (args[key] !== undefined && args[key] !== null) body[key] = args[key]
+        }
 
         // Terminal deals have different endpoint
         if (dealType === 'terminal') {
