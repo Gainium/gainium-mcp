@@ -1358,7 +1358,7 @@ const fieldsParam = {
   fields: {
     type: 'string' as const,
     description:
-      'Field selection: preset ("minimal", "standard", "extended", "full") or comma-separated fields (e.g. "_id,uuid,settings.name,profit.total"). Default: "standard"',
+      'Field selection: preset ("minimal", "standard", "extended", "full") or comma-separated fields (e.g. "_id,settings.name,profit.total"). Default: "standard"',
   },
 }
 
@@ -1400,7 +1400,8 @@ const botIdRequired = {
       'Bot identifier. Accepts EITHER the bot\'s 24-character hex MongoDB ObjectId ' +
       '(e.g. "65f000000000000000000001") OR the bot\'s UUID ' +
       '(e.g. "550e8400-e29b-41d4-a716-446655440000"). Either form resolves to the same bot — ' +
-      'use whichever the bot record exposes. Get both from list_bots (the `_id` and `uuid` fields).',
+      'use whichever you have. Get the `_id` from list_bots; API responses show a bot\'s `uuid` ' +
+      '(its webhook address) blank.',
   },
 }
 
